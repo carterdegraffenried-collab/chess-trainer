@@ -7,6 +7,7 @@ import { addAttempt, allCards, getCard, getSettings, kvGet, kvSet, putCard } fro
 import { checkColor, playSan, toColor, toDests } from '../lib/chessutil';
 import { isDue, newCard, qualityFromErrors, review, type Card } from '../lib/srs';
 import { go, useAsync } from '../lib/store';
+import { ENDGAMES } from '../data/endgames';
 
 export const getRepertoire = () => kvGet<string[]>('repertoire', []);
 
@@ -38,6 +39,7 @@ export function Openings({ route }: { route: string[] }) {
 function OpeningList() {
   const [rep, refresh] = useAsync(getRepertoire);
   const [due] = useAsync(dueLines, [rep]);
+  const [egDone] = useAsync(() => kvGet<string[]>('endgamesDone', []));
   const toggle = async (id: string) => {
     const r = await getRepertoire();
     await kvSet('repertoire', r.includes(id) ? r.filter((x) => x !== id) : [...r, id]);
@@ -71,7 +73,7 @@ function OpeningList() {
   return (
     <div class="screen">
       <header class="bar">
-        <h1>Openings</h1>
+        <h1>Learn</h1>
       </header>
       <div class="panel">
         <p>
@@ -84,6 +86,18 @@ function OpeningList() {
       </div>
       {section('white')}
       {section('black')}
+      <h2>Endgames</h2>
+      {ENDGAMES.map((e) => (
+        <div class="card row-between" onClick={() => go(`play/endgame/${e.id}`)}>
+          <div>
+            <b>{e.name}</b>
+            <div class="muted small">
+              {e.goal === 'win' ? 'Win it' : 'Hold the draw'} vs Stockfish · {e.level}
+            </div>
+          </div>
+          <span>{egDone?.includes(e.id) ? '✅' : '›'}</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -100,7 +114,7 @@ function OpeningDetail({ opening }: { opening: Opening }) {
   return (
     <div class="screen">
       <header class="bar">
-        <button class="back" onClick={() => go('openings')}>‹</button>
+        <button class="back" onClick={() => go('learn')}>‹</button>
         <h1>{opening.name}</h1>
       </header>
       <div class="panel">

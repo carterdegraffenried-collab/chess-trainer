@@ -42,27 +42,71 @@ export function chesscomToGame(g: ChesscomGame, user: string): Game | null {
     opening: header ?? ecoName,
     timeControl: g.time_control,
     userRating: me.rating,
+    opponentRating: g[userColor === 'white' ? 'black' : 'white'].rating,
   };
 }
 
-export async function fetchChesscom(user: string, max = 40): Promise<Game[]> {
+export type Progress = (msg: string) => void;
+
+/**
+ * Downloads your whole Chess.com history, newest month first. Months that were
+ * fully imported before (any month except the current one) are skipped.
+ */
+export async function fetchChesscom(
+  user: string,
+  opts: { skipArchives?: Set<string>; onProgress?: Progress; onBatch?: (games: Game[], archive: string) => Promise<void> } = {},
+): Promise<number> {
   const base = `https://api.chess.com/pub/player/${encodeURIComponent(user.toLowerCase())}`;
   const res = await fetch(`${base}/games/archives`);
   if (res.status === 404) throw new Error(`Chess.com user "${user}" not found`);
   if (!res.ok) throw new Error(`Chess.com error ${res.status}`);
   const { archives } = (await res.json()) as { archives: string[] };
-  const out: Game[] = [];
-  for (const url of archives.slice().reverse().slice(0, 3)) {
-    const r = await fetch(url);
+  const todo = archives.slice().reverse().filter((a) => !opts.skipArchives?.has(a));
+  let total = 0;
+  for (let i = 0; i < todo.length; i++) {
+    opts.onProgress?.(`Chess.com: month ${i + 1} of ${todo.length} (${total} games so far)`);
+    const r = await fetch(todo[i]);
     if (!r.ok) continue;
     const { games } = (await r.json()) as { games: ChesscomGame[] };
-    for (const g of games.reverse()) {
-      const game = chesscomToGame(g, user);
-      if (game) out.push(game);
-      if (out.length >= max) return out;
-    }
+    const batch = games.map((g) => chesscomToGame(g, user)).filter((g): g is Game => !!g);
+    total += batch.length;
+    await opts.onBatch?.(batch, todo[i]);
   }
-  return out;
+  return total;
+}
+
+export interface Ratings {
+  rapid?: number;
+  blitz?: number;
+  bullet?: number;
+  daily?: number;
+  puzzles?: number;
+  fetchedAt: number;
+}
+
+/** The rating to train from: rapid if you play it, else blitz, else bullet. */
+export const mainRating = (r?: Ratings) => r?.rapid ?? r?.blitz ?? r?.bullet ?? r?.daily;
+
+export async function fetchChesscomRatings(user: string): Promise<Ratings> {
+  const res = await fetch(`https://api.chess.com/pub/player/${encodeURIComponent(user.toLowerCase())}/stats`);
+  if (!res.ok) throw new Error(`Chess.com error ${res.status}`);
+  const j = (await res.json()) as Record<string, { last?: { rating: number }; highest?: { rating: number } } | undefined>;
+  return {
+    rapid: j.chess_rapid?.last?.rating,
+    blitz: j.chess_blitz?.last?.rating,
+    bullet: j.chess_bullet?.last?.rating,
+    daily: j.chess_daily?.last?.rating,
+    puzzles: j.tactics?.highest?.rating,
+    fetchedAt: Date.now(),
+  };
+}
+
+export async function fetchLichessRatings(user: string): Promise<Ratings> {
+  const res = await fetch(`https://lichess.org/api/user/${encodeURIComponent(user)}`);
+  if (!res.ok) throw new Error(`Lichess error ${res.status}`);
+  const j = (await res.json()) as { perfs?: Record<string, { rating: number; games: number } | undefined> };
+  const r = (k: string) => (j.perfs?.[k]?.games ? j.perfs[k]!.rating : undefined);
+  return { rapid: r('rapid') ?? r('classical'), blitz: r('blitz'), bullet: r('bullet'), daily: r('correspondence'), puzzles: r('puzzle'), fetchedAt: Date.now() };
 }
 
 interface LichessGame {
@@ -98,18 +142,46 @@ export function lichessToGame(g: LichessGame, user: string): Game | null {
     opening: g.opening?.name,
     timeControl: g.clock ? `${g.clock.initial}+${g.clock.increment}` : g.speed,
     userRating: g.players[userColor].rating,
+    opponentRating: g.players[userColor === 'white' ? 'black' : 'white'].rating,
   };
 }
 
-export async function fetchLichess(user: string, max = 40): Promise<Game[]> {
-  const url = `https://lichess.org/api/games/user/${encodeURIComponent(user)}?max=${max}&opening=true&pgnInJson=true&clocks=false&evals=false`;
+/** Downloads all your Lichess games (or only those since `since`), streaming them in. */
+export async function fetchLichess(
+  user: string,
+  opts: { since?: number; onProgress?: Progress; onBatch?: (games: Game[]) => Promise<void> } = {},
+): Promise<number> {
+  const since = opts.since ? `&since=${opts.since}` : '';
+  const url = `https://lichess.org/api/games/user/${encodeURIComponent(user)}?opening=true&pgnInJson=true&clocks=false&evals=false${since}`;
   const res = await fetch(url, { headers: { Accept: 'application/x-ndjson' } });
   if (res.status === 404) throw new Error(`Lichess user "${user}" not found`);
-  if (!res.ok) throw new Error(`Lichess error ${res.status}`);
-  const text = await res.text();
-  return text
-    .split('\n')
-    .filter(Boolean)
-    .map((l) => lichessToGame(JSON.parse(l) as LichessGame, user))
-    .filter((g): g is Game => !!g);
+  if (!res.ok || !res.body) throw new Error(`Lichess error ${res.status}`);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = '';
+  let total = 0;
+  let batch: Game[] = [];
+  const flush = async () => {
+    if (!batch.length) return;
+    await opts.onBatch?.(batch);
+    batch = [];
+    opts.onProgress?.(`Lichess: ${total} games so far`);
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) buf += value;
+    const lines = buf.split('\n');
+    buf = done ? '' : lines.pop()!;
+    for (const l of lines) {
+      if (!l.trim()) continue;
+      const g = lichessToGame(JSON.parse(l) as LichessGame, user);
+      if (g) {
+        batch.push(g);
+        total++;
+      }
+    }
+    if (batch.length >= 100) await flush();
+    if (done) break;
+  }
+  await flush();
+  return total;
 }

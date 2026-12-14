@@ -8,11 +8,11 @@ import { Games } from './screens/Games';
 import { Settings } from './screens/Settings';
 
 const TABS = [
-  { id: 'today', label: 'Today', icon: '☀︎' },
-  { id: 'tactics', label: 'Tactics', icon: '⚡︎' },
-  { id: 'openings', label: 'Openings', icon: '♞' },
+  { id: 'today', label: 'Home', icon: '⌂' },
+  { id: 'tactics', label: 'Puzzles', icon: '⚡︎' },
+  { id: 'learn', label: 'Learn', icon: '♞' },
   { id: 'play', label: 'Play', icon: '♟︎' },
-  { id: 'games', label: 'Games', icon: '📈' },
+  { id: 'games', label: 'Review', icon: '◎' },
 ];
 
 export function App() {
@@ -26,6 +26,7 @@ export function App() {
     case 'mistakes':
       screen = <Mistakes />;
       break;
+    case 'learn':
     case 'openings':
       screen = <Openings key={route.join('/')} route={route} />;
       break;
@@ -41,7 +42,9 @@ export function App() {
     default:
       screen = <Today />;
   }
-  const active = top === 'mistakes' ? 'games' : top === 'settings' ? 'today' : top;
+  const endgame = top === 'play' && route[1] === 'endgame';
+  const active =
+    top === 'mistakes' ? 'games' : top === 'settings' ? 'today' : top === 'openings' || endgame ? 'learn' : top;
   return (
     <div class="app">
       <main>{screen}</main>

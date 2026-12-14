@@ -2,15 +2,27 @@ import { useState } from 'preact/hooks';
 import { getSettings, saveSettings, type Settings as S } from '../lib/db';
 import { importBackup, shareBackup, wipeAll } from '../lib/backup';
 import { go, useAsync } from '../lib/store';
+import { getRatings, syncRatings } from '../lib/sync';
 
 export function Settings() {
   const [s, refresh] = useAsync(getSettings);
   const [msg, setMsg] = useState('');
+  const [ratings, refreshRatings] = useAsync(getRatings);
   if (!s) return null;
   const update = async (patch: Partial<S>) => {
     await saveSettings({ ...s, ...patch });
     refresh();
+    if ('chesscomUser' in patch || 'lichessUser' in patch) {
+      try {
+        await syncRatings();
+        refreshRatings();
+      } catch (e) {
+        setMsg(`Couldn’t read your rating: ${(e as Error).message}`);
+      }
+    }
   };
+  const fmt = (r?: { rapid?: number; blitz?: number; bullet?: number }) =>
+    r ? [r.rapid && `Rapid ${r.rapid}`, r.blitz && `Blitz ${r.blitz}`, r.bullet && `Bullet ${r.bullet}`].filter(Boolean).join(' · ') : '';
   async function onImport(e: Event) {
     const f = (e.target as HTMLInputElement).files?.[0];
     if (!f) return;
@@ -30,14 +42,16 @@ export function Settings() {
       </header>
       <div class="panel form">
         <h3>Your accounts</h3>
-        <p class="small muted">Used to import your public games. Nothing is sent anywhere else.</p>
+        <p class="small muted">Used to read your rating and import your public games. Nothing is sent anywhere else.</p>
         <label>
           Chess.com username
           <input value={s.chesscomUser} autocapitalize="off" autocorrect="off" onChange={(e) => void update({ chesscomUser: (e.target as HTMLInputElement).value.trim() })} />
+          {ratings?.chesscom && <span class="small muted">{fmt(ratings.chesscom)}</span>}
         </label>
         <label>
           Lichess username
           <input value={s.lichessUser} autocapitalize="off" autocorrect="off" onChange={(e) => void update({ lichessUser: (e.target as HTMLInputElement).value.trim() })} />
+          {ratings?.lichess && <span class="small muted">{fmt(ratings.lichess)}</span>}
         </label>
       </div>
       <div class="panel form">
