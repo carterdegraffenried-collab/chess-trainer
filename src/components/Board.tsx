@@ -1,0 +1,64 @@
+import { useEffect, useRef } from 'preact/hooks';
+import { Chessground } from '@lichess-org/chessground';
+import type { Api } from '@lichess-org/chessground/api';
+import type { Key } from '@lichess-org/chessground/types';
+import type { DrawShape } from '@lichess-org/chessground/draw';
+import type { Color } from '../lib/chessutil';
+
+export interface BoardProps {
+  fen: string;
+  orientation: Color;
+  turnColor?: Color;
+  /** Which side the user may move. Omit for a view-only board. */
+  movableColor?: Color | 'both';
+  dests?: Map<Key, Key[]>;
+  lastMove?: [string, string] | null;
+  check?: Color | false;
+  shapes?: DrawShape[];
+  coordinates?: boolean;
+  onMove?: (orig: string, dest: string) => void;
+}
+
+export function Board(p: BoardProps) {
+  const el = useRef<HTMLDivElement>(null);
+  const api = useRef<Api | null>(null);
+  const onMove = useRef(p.onMove);
+  onMove.current = p.onMove;
+
+  const config = () => ({
+    fen: p.fen,
+    orientation: p.orientation,
+    turnColor: p.turnColor,
+    lastMove: p.lastMove ? (p.lastMove as Key[]) : undefined,
+    check: p.check || false,
+    coordinates: p.coordinates ?? true,
+    viewOnly: !p.movableColor,
+    movable: {
+      free: false,
+      color: p.movableColor,
+      dests: p.dests ?? new Map(),
+      showDests: true,
+      events: { after: (o: Key, d: Key) => onMove.current?.(o, d) },
+    },
+    premovable: { enabled: false },
+    drawable: { enabled: true, visible: true, autoShapes: p.shapes ?? [] },
+    animation: { enabled: true, duration: 180 },
+    highlight: { lastMove: true, check: true },
+  });
+
+  useEffect(() => {
+    if (!el.current) return;
+    api.current = Chessground(el.current, config());
+    return () => api.current?.destroy();
+  }, []);
+
+  useEffect(() => {
+    api.current?.set(config());
+  });
+
+  return (
+    <div class="board-wrap">
+      <div ref={el} class="cg-wrap" />
+    </div>
+  );
+}
