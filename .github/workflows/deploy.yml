@@ -1,0 +1,60 @@
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+      # Offline puzzle pack from the Lichess puzzle database (CC0), refreshed monthly.
+      - name: Cache puzzle pack
+        id: puzzles
+        uses: actions/cache@v4
+        with:
+          path: public/puzzles.json
+          key: puzzles-v1-${{ hashFiles('scripts/build-puzzles.mjs') }}-${{ github.run_id }}
+          restore-keys: puzzles-v1-${{ hashFiles('scripts/build-puzzles.mjs') }}-
+      - name: Build puzzle pack
+        run: |
+          if [ -f public/puzzles.json ] && grep -q '"source":"lichess"' public/puzzles.json; then
+            echo "Using cached puzzle pack"
+          else
+            curl -fsSL https://database.lichess.org/lichess_db_puzzle.csv.zst | zstd -dc | node scripts/build-puzzles.mjs || node scripts/build-puzzles.mjs --seed
+          fi
+
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
