@@ -10,6 +10,10 @@ import { winningChances, formatScore } from '../lib/analysis';
 import { explain } from '../lib/explain';
 import { importAllGames, syncRatings } from '../lib/sync';
 import { go, useAsync } from '../lib/store';
+import { moveTimes } from '../lib/clocks';
+import { criticalMoments } from '../lib/moments';
+import { LineChart, SERIES_OPP, SERIES_YOU, clockText } from '../components/LineChart';
+import { PatternsPage, TimePage } from './Insights';
 
 const DEPTH = 12;
 
@@ -59,6 +63,8 @@ export const JUDGE: Record<Judgement, { icon: string; label: string }> = {
 };
 
 export function Games({ route }: { route: string[] }) {
+  if (route[1] === 'patterns') return <PatternsPage />;
+  if (route[1] === 'time') return <TimePage />;
   if (route[1]) return <GameReview id={route[1]} />;
   return <GameList />;
 }
@@ -169,6 +175,22 @@ function GameList() {
           </div>
         </div>
       )}
+      <div class="insight-links">
+        <div class="card row-between" onClick={() => go('games/patterns')}>
+          <div>
+            <b>Mistake patterns</b>
+            <div class="small muted">Your recurring errors</div>
+          </div>
+          <span>›</span>
+        </div>
+        <div class="card row-between" onClick={() => go('games/time')}>
+          <div>
+            <b>Time use</b>
+            <div class="small muted">How you spend your clock</div>
+          </div>
+          <span>›</span>
+        </div>
+      </div>
       <div class="panel">
         <span class="small muted">Games used for reviews, tips and your profile</span>
         <div class="seg three">
@@ -274,6 +296,14 @@ function GameReview({ id }: { id: string }) {
   const oppColor = userColor === 'white' ? 'black' : 'white';
   const name = (c: 'white' | 'black') => (c === 'white' ? game.white : game.black);
   const rating = (c: 'white' | 'black') => (c === userColor ? game.userRating : game.opponentRating);
+  const times = moveTimes(game.pgn, game.timeControl, last);
+  const timeAt = times ? new Map(times.map((t) => [t.ply, t])) : null;
+  let moments: ReturnType<typeof criticalMoments> = [];
+  try {
+    moments = a ? criticalMoments(game) : [];
+  } catch {
+    moments = [];
+  }
 
   // What's on the board: the game position, or a best-line being explored.
   let fen = positions[ply].fen;
@@ -304,6 +334,17 @@ function GameReview({ id }: { id: string }) {
     await analyseAndSave(game, (d, t) => setProgress(`Reviewing… ${Math.round((d / t) * 100)}%`));
     setProgress('');
     refresh();
+  }
+
+  function clockLine() {
+    const t = timeAt?.get(ply);
+    if (!t) return null;
+    return (
+      <p class="small muted">
+        ⏱ {t.spent < 10 ? t.spent.toFixed(1) : Math.round(t.spent)}s on this move · {clockText(t.left)} left
+        {t.spent < 5 && t.left > 60 && a?.judgements[ply] && ['mistake', 'blunder'].includes(a.judgements[ply]!) ? ' · played too fast' : ''}
+      </p>
+    );
   }
 
   function coach() {
@@ -397,7 +438,10 @@ function GameReview({ id }: { id: string }) {
             </div>
           </>
         ) : (
-          coach()
+          <>
+            {coach()}
+            {clockLine()}
+          </>
         )}
       </div>
 
@@ -407,6 +451,41 @@ function GameReview({ id }: { id: string }) {
         <button class="primary" onClick={() => setPly(Math.min(last, ply + 1))}>▶</button>
         <button onClick={() => setPly(last)}>⏭</button>
       </div>
+
+      {moments.length > 0 && (
+        <div class="panel">
+          <h3>Turning points</h3>
+          <p class="small muted">Where this game swung. Jump there, or replay it against Stockfish.</p>
+          {moments.map((m) => (
+            <div class="row-between moment-row">
+              <button class="link" onClick={() => setPly(m.index + 1)}>
+                Move {m.moveNumber}: {m.played}{' '}
+                <span class="muted">(best {m.best})</span>
+              </button>
+              <button class="chip" onClick={() => go(`play/moment/${encodeURIComponent(game.id)}/${m.index}`)}>
+                Replay
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {times && times.length > 4 && (
+        <div class="panel">
+          <h3>Clock</h3>
+          <LineChart
+            label="Clock left after each move for you and your opponent"
+            series={[
+              { name: 'You', color: SERIES_YOU, points: times.filter((t) => t.white === (userColor === 'white')).map((t) => ({ x: Math.ceil(t.ply / 2), y: t.left })) },
+              { name: 'Opponent', color: SERIES_OPP, points: times.filter((t) => t.white !== (userColor === 'white')).map((t) => ({ x: Math.ceil(t.ply / 2), y: t.left })) },
+            ]}
+            yMax={times[0].left + times[0].spent}
+            yFormat={clockText}
+            xLabel={(x) => `Move ${x}`}
+            onPick={(x) => setPly(Math.min(last, 2 * x - (userColor === 'white' ? 1 : 0)))}
+          />
+        </div>
+      )}
 
       {a && <Summary game={game} />}
 

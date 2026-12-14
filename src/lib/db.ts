@@ -3,7 +3,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { Card } from './srs';
 
-export type AttemptKind = 'puzzle' | 'mistake' | 'opening' | 'endgame';
+export type AttemptKind = 'puzzle' | 'mistake' | 'opening' | 'endgame' | 'moment';
 
 export interface Attempt {
   id?: number;
@@ -54,6 +54,8 @@ export interface Game {
   timeControl?: string;
   userRating?: number;
   opponentRating?: number;
+  /** How the game ended: checkmate, resign, time, abandon, draw or other. */
+  endReason?: string;
   analysis?: GameAnalysis;
 }
 

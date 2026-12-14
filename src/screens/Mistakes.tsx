@@ -9,10 +9,13 @@ import { engine } from '../lib/engine';
 import { winningChances } from '../lib/analysis';
 import { MOTIF_NAMES, MOTIF_THEMES } from '../lib/themes';
 import { go, reviewMistakes } from '../lib/store';
+import { loadPatterns } from '../lib/coach';
+import { PATTERNS } from '../lib/patterns';
 
 type Status = 'loading' | 'empty' | 'playing' | 'checking' | 'right' | 'wrong';
 
-export function Mistakes() {
+export function Mistakes({ pattern }: { pattern?: string }) {
+  const def = pattern ? PATTERNS[pattern] : undefined;
   const [queue, setQueue] = useState<Mistake[]>([]);
   const [cur, setCur] = useState<Mistake | null>(null);
   const [status, setStatus] = useState<Status>('loading');
@@ -25,8 +28,17 @@ export function Mistakes() {
   useEffect(() => {
     void (async () => {
       setCoords((await getSettings()).coordinates);
-      const all = await reviewMistakes();
-      const due = all.filter((m) => isDue(m.card)).sort((a, b) => b.loss - a.loss);
+      let all = await reviewMistakes();
+      let due: Mistake[];
+      if (def) {
+        // Pattern drill: every position with this habit, due ones first.
+        const stat = (await loadPatterns()).stats.find((s) => s.def.id === def.id);
+        const ids = new Set(stat?.mistakeIds ?? []);
+        all = all.filter((m) => ids.has(m.id));
+        due = all.sort((a, b) => Number(isDue(b.card)) - Number(isDue(a.card)) || b.loss - a.loss).slice(0, 20);
+      } else {
+        due = all.filter((m) => isDue(m.card)).sort((a, b) => b.loss - a.loss);
+      }
       setQueue(due);
       load(due[0] ?? null);
     })();
@@ -113,9 +125,11 @@ export function Mistakes() {
   return (
     <div class="screen">
       <header class="bar">
-        <h1>Your mistakes</h1>
-        <span class="pill">{queue.length} due</span>
+        {def && <button class="back" onClick={() => go('games/patterns')}>‹</button>}
+        <h1>{def ? def.name : 'Your mistakes'}</h1>
+        <span class="pill">{queue.length} {def ? 'left' : 'due'}</span>
       </header>
+      {def && status === 'playing' && <p class="pad small muted">{def.advice}</p>}
       <Board
         fen={chess.current.fen()}
         orientation={orientation}
@@ -131,7 +145,7 @@ export function Mistakes() {
         {status === 'loading' && <p>Loading…</p>}
         {status === 'empty' && (
           <>
-            <p>No mistakes due for review. 🎉</p>
+            <p>{def ? 'You have worked through every position with this habit. 🎉' : 'No mistakes due for review. 🎉'}</p>
             <p class="muted">Import and analyse more of your games to find new ones.</p>
             <button class="primary" onClick={() => go('games')}>Go to my games</button>
           </>

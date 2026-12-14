@@ -8,6 +8,17 @@ import { checkColor, playSan, toColor, toDests } from '../lib/chessutil';
 import { isDue, newCard, qualityFromErrors, review, type Card } from '../lib/srs';
 import { go, useAsync } from '../lib/store';
 import { ENDGAMES } from '../data/endgames';
+import { getMyLines, type MyLine } from '../lib/coach';
+import { MyRepertoire } from './MyRepertoire';
+
+const MINE: Opening = { id: 'mine', name: 'Your repertoire', side: 'white', level: 'intermediate', summary: '', ideas: [], lines: [] };
+
+/** Find a built-in line or one of your own (from your games). */
+function findAnyLine(id: string, mine: MyLine[]): { opening: Opening; line: OpeningLine } | null {
+  const m = mine.find((l) => l.id === id);
+  if (m) return { opening: { ...MINE, side: m.side, name: 'Your line' }, line: m };
+  return findLine(id);
+}
 
 export const getRepertoire = () => kvGet<string[]>('repertoire', []);
 
@@ -16,6 +27,10 @@ export async function dueLines(): Promise<string[]> {
   const rep = await getRepertoire();
   const cards = new Map((await allCards()).map((c) => [c.id, c]));
   const out: string[] = [];
+  for (const l of await getMyLines()) {
+    const c = cards.get(l.id);
+    if (!c || isDue(c)) out.push(l.id);
+  }
   for (const o of OPENINGS) {
     if (!rep.includes(o.id)) continue;
     for (const l of o.lines) {
@@ -29,6 +44,7 @@ export async function dueLines(): Promise<string[]> {
 export function Openings({ route }: { route: string[] }) {
   const [, id, mode, lineId] = route;
   if (id === 'drill') return <Drill lineIds={null} />;
+  if (id === 'mine') return mode === 'drill' && lineId ? <Drill lineIds={[lineId]} /> : <MyRepertoire />;
   const opening = OPENINGS.find((o) => o.id === id);
   if (opening && mode === 'learn' && lineId) return <Learn opening={opening} line={opening.lines.find((l) => l.id === lineId)!} />;
   if (opening && mode === 'drill') return <Drill lineIds={lineId ? [lineId] : opening.lines.map((l) => l.id)} />;
@@ -75,6 +91,13 @@ function OpeningList() {
       <header class="bar">
         <h1>Learn</h1>
       </header>
+      <div class="card row-between hero" onClick={() => go('learn/mine')}>
+        <div>
+          <b>♞ Your repertoire</b>
+          <div class="muted small">Built from your 10-minute games: what you play, where you leave theory, and where you lose the edge.</div>
+        </div>
+        <span>›</span>
+      </div>
       <div class="panel">
         <p>
           Add openings to <b>your repertoire</b>. Lines you add come back for review on a spaced-repetition schedule
@@ -194,12 +217,13 @@ function Drill({ lineIds }: { lineIds: string[] | null }) {
   const chess = useRef(new Chess());
   const ply = useRef(0);
   const errors = useRef(0);
+  const [mine] = useAsync(getMyLines);
 
   useEffect(() => {
     if (!lineIds) void dueLines().then(setQueue);
   }, []);
 
-  const current = queue?.[idx] ? findLine(queue[idx]) : null;
+  const current = queue?.[idx] && mine ? findAnyLine(queue[idx], mine) : null;
   const moves = current?.line.moves.split(' ') ?? [];
   const side = current?.opening.side ?? 'white';
 
@@ -286,7 +310,7 @@ function Drill({ lineIds }: { lineIds: string[] | null }) {
   return (
     <div class="screen">
       <header class="bar">
-        <button class="back" onClick={() => go(current ? `openings/${current.opening.id}` : 'openings')}>‹</button>
+        <button class="back" onClick={() => go(current ? (current.opening.id === 'mine' ? 'learn/mine' : `openings/${current.opening.id}`) : 'openings')}>‹</button>
         <h1>{current ? `${current.opening.name}: ${current.line.name}` : 'Loading…'}</h1>
       </header>
       <Board
@@ -316,7 +340,7 @@ function Drill({ lineIds }: { lineIds: string[] | null }) {
                 Next line →
               </button>
             ) : (
-              <button class="primary" onClick={() => go('openings')}>
+              <button class="primary" onClick={() => go(current?.opening.id === 'mine' ? 'learn/mine' : 'openings')}>
                 Finish
               </button>
             )}

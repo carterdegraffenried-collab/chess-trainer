@@ -7,6 +7,7 @@ import { dueLines, getRepertoire } from './Openings';
 import { go, loadProfile, reviewMistakes, streak, useAsync } from '../lib/store';
 import { isDue } from '../lib/srs';
 import { themeName } from '../lib/themes';
+import { headlinePatterns, loadMoments, loadPatterns } from '../lib/coach';
 
 export const dayIndex = (ts: number) => Math.floor((ts - new Date(ts).getTimezoneOffset() * 60000) / 86400000);
 
@@ -23,6 +24,8 @@ async function loadToday() {
     getRatings(),
     kvGet<number>('lastSync', 0),
   ]);
+  const [patterns, moments] = await Promise.all([loadPatterns(), loadMoments(10)]);
+  const openMoments = moments.list.flatMap((g) => g.moments).filter((m) => !moments.done.includes(m.id));
   const today = dayIndex(Date.now());
   const todays = attempts.filter((a) => dayIndex(a.at) === today);
   return {
@@ -41,6 +44,10 @@ async function loadToday() {
     endgameToday: todays.some((a) => a.kind === 'endgame' && a.success),
     mistakesDue: mistakes.filter((m) => isDue(m.card)).length,
     mistakesTotal: mistakes.length,
+    patterns: headlinePatterns(patterns.stats),
+    analysedGames: patterns.analysed,
+    nextMoment: openMoments[openMoments.length - 1] ?? null,
+    momentsLeft: openMoments.length,
     nextEndgame: ENDGAMES.find((e) => !egDone.includes(e.id)) ?? ENDGAMES[Math.floor(Math.random() * ENDGAMES.length)],
   };
 }
@@ -168,6 +175,29 @@ export function Today() {
           ))}
         </>
       )}
+      {d.patterns.length > 0 && (
+        <>
+          <h2>Your biggest habits</h2>
+          <p class="pad small muted">From your last {d.analysedGames} reviewed games. Tap one to drill those positions.</p>
+          {d.patterns.map((s, i) => (
+            <div class="card habit" onClick={() => go(`mistakes/pattern/${s.def.id}`)}>
+              <span class="rank">{i + 1}</span>
+              <div>
+                <b>{s.def.name}</b>
+                <div class="small muted">
+                  {s.count}× in {s.games} game{s.games > 1 ? 's' : ''}
+                  {s.decisive > 0 && <span class="bad"> · cost you {s.decisive} game{s.decisive > 1 ? 's' : ''}</span>}
+                </div>
+                <div class="small">{s.def.advice}</div>
+              </div>
+              <span>›</span>
+            </div>
+          ))}
+          <p class="pad">
+            <button class="link" onClick={() => go('games/patterns')}>All patterns →</button>
+          </p>
+        </>
+      )}
       <h2>Your training plan</h2>
       {d.rep.length === 0 ? (
         <PlanItem done={false} title="Pick your opening repertoire" detail="Choose what you play as White and as Black" onClick={() => go('openings')} />
@@ -193,6 +223,14 @@ export function Today() {
           title="Fix your own mistakes"
           detail={d.mistakesDue ? `${d.mistakesDue} position${d.mistakesDue > 1 ? 's' : ''} from your games due` : `All caught up (${d.mistakesToday} today)`}
           onClick={() => go('mistakes')}
+        />
+      )}
+      {d.nextMoment && (
+        <PlanItem
+          done={false}
+          title="Replay a turning point"
+          detail={`Move ${d.nextMoment.moveNumber} vs ${d.nextMoment.opponent}: play it again against Stockfish · ${d.momentsLeft} left`}
+          onClick={() => go(`play/moment/${encodeURIComponent(d.nextMoment!.gameId)}/${d.nextMoment!.index}`)}
         />
       )}
       <PlanItem done={d.endgameToday} title={`Endgame: ${d.nextEndgame.name}`} detail={d.nextEndgame.goal === 'win' ? 'Win it against Stockfish' : 'Hold the draw against Stockfish'} onClick={() => go(`play/endgame/${d.nextEndgame.id}`)} />
