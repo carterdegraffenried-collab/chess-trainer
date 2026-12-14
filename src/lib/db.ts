@@ -157,6 +157,8 @@ export interface Settings {
   coordinates: boolean;
   engineLevel: number;
   dailyPuzzles: number;
+  /** How many of your most recent games to keep reviewed. */
+  reviewCount: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -165,6 +167,7 @@ export const DEFAULT_SETTINGS: Settings = {
   coordinates: true,
   engineLevel: 4,
   dailyPuzzles: 10,
+  reviewCount: 10,
 };
 
 export async function getSettings(): Promise<Settings> {
