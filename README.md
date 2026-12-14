@@ -21,6 +21,21 @@ On iPhone: open the link in Safari → Share → **Add to Home Screen**. After t
   on a spaced-repetition schedule, and error types (hanging pieces, missed tactics, missed mates…) feed back into which
   puzzles you get.
 
+### Learning from your own games (10-minute games by default)
+
+- **Home → Your biggest habits**: your mistakes grouped into recurring patterns (hanging your queen, losing a rook,
+  missing forks, back-rank weakness…), ranked by how many games they cost you. Tap one to drill only those positions.
+- **Learn → Your repertoire**: the openings you actually play, where you usually leave known theory, the move where
+  you most often lose the edge, and one-tap drills for your main line or the fix.
+- **Play → Turning points**: the 3–5 moments per game where the result swung. Replay each for 5 moves against
+  full-strength Stockfish and try to keep the position.
+- **Review → Mistake patterns / Time use**: the full pattern breakdown, plus clock analysis from your games
+  (time per phase, how your clock runs down, error rates when playing fast or under a minute). Each game review
+  shows its clock chart, time spent per move and its turning points.
+
+The opening book (`public/book.json`) is built from the Lichess chess-openings dataset with
+`node scripts/build-book.mjs`.
+
 ## Your data
 
 Everything is stored on your device (IndexedDB). Nothing is uploaded. Use **Settings → Export backup** regularly,
@@ -45,4 +60,5 @@ GitHub Pages on every push to `main`.
 GPL-3.0-or-later. Uses [Stockfish](https://stockfishchess.org/) 19 via [stockfish.js](https://github.com/nmrugg/stockfish.js)
 (GPL-3.0, single-threaded lite build so no special server headers are needed),
 [chessground](https://github.com/lichess-org/chessground) (GPL-3.0), [chess.js](https://github.com/jhlywa/chess.js) (BSD-2),
-and the [Lichess puzzle database](https://database.lichess.org/#puzzles) (CC0).
+the [Lichess puzzle database](https://database.lichess.org/#puzzles) (CC0) and the
+[Lichess chess-openings](https://github.com/lichess-org/chess-openings) dataset (CC0).

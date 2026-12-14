@@ -27,6 +27,11 @@ export function chesscomToGame(g: ChesscomGame, user: string): Game | null {
   if (!userColor) return null;
   const me = g[userColor];
   const result = me.result === 'win' ? 'win' : DRAW_RESULTS.has(me.result) ? 'draw' : 'loss';
+  const opp = g[userColor === 'white' ? 'black' : 'white'];
+  const reasonCode = result === 'win' ? opp.result : me.result;
+  const endReason =
+    reasonCode === 'checkmated' ? 'checkmate' : reasonCode === 'resigned' ? 'resign' : reasonCode === 'timeout' ? 'time'
+    : reasonCode === 'abandoned' ? 'abandon' : DRAW_RESULTS.has(reasonCode) || result === 'draw' ? 'draw' : 'other';
   const ecoName = g.eco?.split('/openings/')[1]?.replace(/-/g, ' ');
   const header = /\[Opening "([^"]+)"\]/.exec(g.pgn)?.[1];
   return {
@@ -42,7 +47,8 @@ export function chesscomToGame(g: ChesscomGame, user: string): Game | null {
     opening: header ?? ecoName,
     timeControl: g.time_control,
     userRating: me.rating,
-    opponentRating: g[userColor === 'white' ? 'black' : 'white'].rating,
+    opponentRating: opp.rating,
+    endReason,
   };
 }
 
@@ -143,6 +149,9 @@ export function lichessToGame(g: LichessGame, user: string): Game | null {
     timeControl: g.clock ? `${g.clock.initial}+${g.clock.increment}` : g.speed,
     userRating: g.players[userColor].rating,
     opponentRating: g.players[userColor === 'white' ? 'black' : 'white'].rating,
+    endReason:
+      g.status === 'mate' ? 'checkmate' : g.status === 'resign' ? 'resign' : g.status === 'outoftime' || g.status === 'timeout' ? 'time'
+      : g.status === 'draw' || g.status === 'stalemate' || !g.winner ? 'draw' : 'other',
   };
 }
 
@@ -152,7 +161,7 @@ export async function fetchLichess(
   opts: { since?: number; onProgress?: Progress; onBatch?: (games: Game[]) => Promise<void> } = {},
 ): Promise<number> {
   const since = opts.since ? `&since=${opts.since}` : '';
-  const url = `https://lichess.org/api/games/user/${encodeURIComponent(user)}?opening=true&pgnInJson=true&clocks=false&evals=false${since}`;
+  const url = `https://lichess.org/api/games/user/${encodeURIComponent(user)}?opening=true&pgnInJson=true&clocks=true&evals=false${since}`;
   const res = await fetch(url, { headers: { Accept: 'application/x-ndjson' } });
   if (res.status === 404) throw new Error(`Lichess user "${user}" not found`);
   if (!res.ok || !res.body) throw new Error(`Lichess error ${res.status}`);

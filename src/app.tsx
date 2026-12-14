@@ -24,7 +24,7 @@ export function App() {
       screen = <Tactics key={route.join('/')} theme={route[1] === 'theme' ? route[2] : undefined} />;
       break;
     case 'mistakes':
-      screen = <Mistakes />;
+      screen = <Mistakes key={route.join('/')} pattern={route[1] === 'pattern' ? route[2] : undefined} />;
       break;
     case 'learn':
     case 'openings':
@@ -44,7 +44,7 @@ export function App() {
   }
   const endgame = top === 'play' && route[1] === 'endgame';
   const active =
-    top === 'mistakes' ? 'games' : top === 'settings' ? 'today' : top === 'openings' || endgame ? 'learn' : top;
+    top === 'mistakes' ? (route[1] === 'pattern' ? 'today' : 'games') : top === 'settings' ? 'today' : top === 'openings' || endgame ? 'learn' : top;
   return (
     <div class="app">
       <main>{screen}</main>

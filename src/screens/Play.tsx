@@ -7,9 +7,11 @@ import { addAttempt, getSettings, kvGet, kvSet, putGame, saveSettings } from '..
 import { engine, LEVELS } from '../lib/engine';
 import { checkColor, isPromotion, opposite, playUci, toColor, toDests, type Color } from '../lib/chessutil';
 import { go, useAsync } from '../lib/store';
+import { MomentList, MomentReplay } from './Moments';
 
 export function Play({ route }: { route: string[] }) {
   const [, mode, arg] = route;
+  if (mode === 'moment' && arg) return <MomentReplay key={route.join('/')} gameId={arg} index={Number(route[3])} />;
   if (mode === 'game') return <Game key={route.join('/')} color={arg === 'black' ? 'black' : 'white'} />;
   if (mode === 'endgame') {
     const drill = ENDGAMES.find((e) => e.id === arg);
@@ -52,6 +54,7 @@ function PlaySetup() {
           <button onClick={() => go(`play/game/${Math.random() < 0.5 ? 'white' : 'black'}`)}>Random</button>
         </div>
       </div>
+      <MomentList />
     </div>
   );
 }
