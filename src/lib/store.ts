@@ -1,6 +1,6 @@
 // Tiny app-wide helpers: routing and cached profile.
 import { useEffect, useState } from 'preact/hooks';
-import { allGames, allMistakes, kvGet, recentAttempts } from './db';
+import { allMistakes, kvGet, recentAttempts, reviewGames } from './db';
 import { buildProfile, type Profile } from './profile';
 
 export function useRoute(): string[] {
@@ -21,13 +21,18 @@ export const go = (path: string) => {
 export async function loadProfile(): Promise<Profile> {
   const [attempts, games, mistakes, rating] = await Promise.all([
     recentAttempts(2000),
-    allGames(),
+    reviewGames(),
     allMistakes(),
     kvGet<number>('puzzleRating', 1200),
   ]);
   // Your habits change: weigh mistakes from your 30 most recently reviewed games.
   const recentIds = new Set(games.filter((g) => g.analysis).slice(0, 30).map((g) => g.id));
   return buildProfile(attempts, games, mistakes.filter((m) => recentIds.has(m.gameId)), rating);
+}
+
+export async function reviewMistakes() {
+  const ids = new Set((await reviewGames()).map((g) => g.id));
+  return (await allMistakes()).filter((m) => ids.has(m.gameId));
 }
 
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []): [T | undefined, () => void] {

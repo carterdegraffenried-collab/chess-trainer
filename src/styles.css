@@ -151,3 +151,4 @@ button.wide { width: 100%; justify-content: center; margin-top: 10px; }
 .tipcard p { color: #cfd4e0; }
 .review-count { margin-top: 12px; border-top: 1px solid #3a4054; padding-top: 10px; }
 .seg.four { grid-template-columns: repeat(4, 1fr); margin: 6px 0; }
+.seg.three { grid-template-columns: repeat(3, 1fr); margin: 6px 0 0; }
