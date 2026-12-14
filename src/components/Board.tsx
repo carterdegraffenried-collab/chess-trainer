@@ -34,7 +34,11 @@ export function Board(p: BoardProps) {
     lastMove: p.lastMove ? (p.lastMove as Key[]) : undefined,
     check: p.check || false,
     coordinates: p.coordinates ?? true,
-    viewOnly: !p.movableColor,
+    // Never use viewOnly: chessground only binds touch/mouse handlers when the
+    // board is created interactive, so a board that starts view-only (e.g. a
+    // puzzle before the opponent's first move) could never be moved on later.
+    // Leaving movable.color undefined blocks moves instead.
+    viewOnly: false,
     movable: {
       free: false,
       color: p.movableColor,
