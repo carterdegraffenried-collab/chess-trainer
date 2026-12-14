@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'preact/hooks';
-import { allGames, allMistakes, getSettings, kvGet, recentAttempts, saveSettings } from '../lib/db';
+import { getSettings, kvGet, recentAttempts, reviewGames, saveSettings } from '../lib/db';
 import { recentTips } from '../lib/tips';
 import { getRatings, headlineRating, importAllGames, syncRatings } from '../lib/sync';
 import { ENDGAMES } from '../data/endgames';
 import { dueLines, getRepertoire } from './Openings';
-import { go, loadProfile, streak, useAsync } from '../lib/store';
+import { go, loadProfile, reviewMistakes, streak, useAsync } from '../lib/store';
 import { isDue } from '../lib/srs';
 import { themeName } from '../lib/themes';
 
@@ -17,9 +17,9 @@ async function loadToday() {
     getSettings(),
     getRepertoire(),
     dueLines(),
-    allMistakes(),
+    reviewMistakes(),
     kvGet<string[]>('endgamesDone', []),
-    allGames(),
+    reviewGames(),
     getRatings(),
     kvGet<number>('lastSync', 0),
   ]);

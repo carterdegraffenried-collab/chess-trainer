@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Chess } from 'chess.js';
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import { Board } from '../components/Board';
-import { allGames, deleteMistakesForGame, getGame, getSettings, kvGet, putGame, putMistake, saveSettings, type Game, type Judgement } from '../lib/db';
+import { GAME_FILTERS, reviewGames, type GameFilter, deleteMistakesForGame, getGame, getSettings, kvGet, putGame, putMistake, saveSettings, type Game, type Judgement } from '../lib/db';
 import { analyseGame, positionsFromPgn } from '../lib/gameAnalysis';
 import { engine, type Score } from '../lib/engine';
 import { checkColor, playUci, pvToSan } from '../lib/chessutil';
@@ -28,7 +28,7 @@ export const REVIEW_COUNTS = [10, 25, 50, 100];
  * it left off. Keeps the screen awake while it runs where the phone allows it.
  */
 export async function analyseRecent(n: number, onProgress: (msg: string) => void, shouldStop: () => boolean = () => false) {
-  const todo = (await allGames()).slice(0, n).filter((g) => !g.analysis);
+  const todo = (await reviewGames()).slice(0, n).filter((g) => !g.analysis);
   let lock: { release: () => Promise<void> } | null = null;
   try {
     lock = (await (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock?.request('screen')) ?? null;
@@ -64,8 +64,8 @@ export function Games({ route }: { route: string[] }) {
 }
 
 function GameList() {
-  const [games, refresh] = useAsync(allGames);
-  const [settings] = useAsync(getSettings);
+  const [settings, refreshSettings] = useAsync(getSettings);
+  const [games, refresh] = useAsync(reviewGames, [settings?.gameFilter]);
   const [lastSync] = useAsync(() => kvGet<number>('lastSync', 0));
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -95,6 +95,11 @@ function GameList() {
       setBusy('');
     }
     refresh();
+  }
+
+  async function chooseFilter(f: GameFilter) {
+    if (settings) await saveSettings({ ...settings, gameFilter: f });
+    refreshSettings();
   }
 
   async function chooseCount(n: number) {
@@ -164,8 +169,18 @@ function GameList() {
           </div>
         </div>
       )}
+      <div class="panel">
+        <span class="small muted">Games used for reviews, tips and your profile</span>
+        <div class="seg three">
+          {GAME_FILTERS.map((f) => (
+            <button class={settings?.gameFilter === f.id ? 'on' : ''} disabled={running} onClick={() => void chooseFilter(f.id)}>
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
       <div class="list">
-        {games?.length === 0 && <p class="pad muted">No games yet.</p>}
+        {games?.length === 0 && <p class="pad muted">No games match this filter yet.</p>}
         {games?.slice(0, shown).map((g) => {
           const opp = g.userColor === 'white' ? g.black : g.white;
           return (

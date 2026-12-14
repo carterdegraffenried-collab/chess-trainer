@@ -151,6 +151,35 @@ export async function deleteMistakesForGame(gameId: string) {
 }
 
 // ---- Settings ----
+export type GameFilter = '10min' | 'rapid' | 'all';
+
+export const GAME_FILTERS: { id: GameFilter; label: string }[] = [
+  { id: '10min', label: '10 min' },
+  { id: 'rapid', label: 'All rapid' },
+  { id: 'all', label: 'All games' },
+];
+
+/** Base time in seconds from "600", "600+5" or "10+0"-style strings; null if unknown. */
+export function baseSeconds(tc?: string): number | null {
+  if (!tc) return null;
+  const n = Number(tc.split('+')[0]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export function matchesFilter(g: Game, f: GameFilter): boolean {
+  if (f === 'all') return true;
+  const base = baseSeconds(g.timeControl);
+  if (base === null) return false;
+  if (f === '10min') return base === 600;
+  return base >= 600 && base < 3600; // rapid: 10 to <60 minutes
+}
+
+/** Games that count for reviews, tips and the profile, newest first. */
+export async function reviewGames(): Promise<Game[]> {
+  const [games, s] = await Promise.all([allGames(), getSettings()]);
+  return games.filter((g) => matchesFilter(g, s.gameFilter));
+}
+
 export interface Settings {
   chesscomUser: string;
   lichessUser: string;
@@ -159,6 +188,8 @@ export interface Settings {
   dailyPuzzles: number;
   /** How many of your most recent games to keep reviewed. */
   reviewCount: number;
+  /** Which games count for reviews, tips and your profile. */
+  gameFilter: GameFilter;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -168,6 +199,7 @@ export const DEFAULT_SETTINGS: Settings = {
   engineLevel: 4,
   dailyPuzzles: 10,
   reviewCount: 10,
+  gameFilter: '10min',
 };
 
 export async function getSettings(): Promise<Settings> {

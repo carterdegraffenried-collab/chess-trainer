@@ -2,13 +2,13 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Chess } from 'chess.js';
 import { Board } from '../components/Board';
-import { addAttempt, allMistakes, getSettings, putMistake, type Mistake } from '../lib/db';
+import { addAttempt, getSettings, putMistake, type Mistake } from '../lib/db';
 import { checkColor, isPromotion, playUci, toColor, toDests } from '../lib/chessutil';
 import { review, isDue } from '../lib/srs';
 import { engine } from '../lib/engine';
 import { winningChances } from '../lib/analysis';
 import { MOTIF_NAMES, MOTIF_THEMES } from '../lib/themes';
-import { go } from '../lib/store';
+import { go, reviewMistakes } from '../lib/store';
 
 type Status = 'loading' | 'empty' | 'playing' | 'checking' | 'right' | 'wrong';
 
@@ -25,7 +25,7 @@ export function Mistakes() {
   useEffect(() => {
     void (async () => {
       setCoords((await getSettings()).coordinates);
-      const all = await allMistakes();
+      const all = await reviewMistakes();
       const due = all.filter((m) => isDue(m.card)).sort((a, b) => b.loss - a.loss);
       setQueue(due);
       load(due[0] ?? null);
