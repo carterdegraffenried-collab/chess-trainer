@@ -17,6 +17,8 @@ export interface BoardProps {
   shapes?: DrawShape[];
   coordinates?: boolean;
   onMove?: (orig: string, dest: string) => void;
+  /** White's winning percentage (0-100) to show an evaluation bar; omit for none. */
+  evalPct?: number | null;
 }
 
 export function Board(p: BoardProps) {
@@ -57,7 +59,12 @@ export function Board(p: BoardProps) {
   });
 
   return (
-    <div class="board-wrap">
+    <div class={`board-wrap ${p.evalPct != null ? 'with-bar' : ''}`}>
+      {p.evalPct != null && (
+        <div class={`evalbar ${p.orientation === 'black' ? 'flip' : ''}`}>
+          <div class="evalbar-white" style={{ height: `${p.evalPct}%` }} />
+        </div>
+      )}
       <div ref={el} class="cg-wrap" />
     </div>
   );

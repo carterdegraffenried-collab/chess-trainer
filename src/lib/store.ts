@@ -25,7 +25,9 @@ export async function loadProfile(): Promise<Profile> {
     allMistakes(),
     kvGet<number>('puzzleRating', 1200),
   ]);
-  return buildProfile(attempts, games, mistakes, rating);
+  // Your habits change: weigh mistakes from your 30 most recently reviewed games.
+  const recentIds = new Set(games.filter((g) => g.analysis).slice(0, 30).map((g) => g.id));
+  return buildProfile(attempts, games, mistakes.filter((m) => recentIds.has(m.gameId)), rating);
 }
 
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []): [T | undefined, () => void] {

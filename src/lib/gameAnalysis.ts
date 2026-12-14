@@ -6,6 +6,8 @@ import type { Analysis, Score } from './engine';
 import { judge, moveAccuracy } from './analysis';
 import { moveToUci, phaseOf, uciToSan, pvToSan } from './chessutil';
 import { newCard } from './srs';
+import { explain, explanationText } from './explain';
+import type { Judgement, SideStats } from './db';
 
 export interface Position {
   fen: string;
@@ -105,6 +107,8 @@ export async function analyseGame(
   const judgements: GameAnalysis['judgements'] = [null];
   const counts = { inaccuracy: 0, mistake: 0, blunder: 0 };
   const accs: number[] = [];
+  const emptyCounts = (): Record<Judgement, number> => ({ best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 });
+  const side = { white: { accs: [] as number[], counts: emptyCounts() }, black: { accs: [] as number[], counts: emptyCounts() } };
   const mistakes: Mistake[] = [];
   for (let ply = 1; ply < positions.length; ply++) {
     const moverIsWhite = positions[ply - 1].fen.split(' ')[1] === 'w';
@@ -112,6 +116,9 @@ export async function analyseGame(
     const after = evals[ply];
     const { judgement, loss } = judge(before, after, moverIsWhite);
     judgements.push(judgement);
+    const sd = side[moverIsWhite ? 'white' : 'black'];
+    sd.accs.push(moveAccuracy(before, after, moverIsWhite));
+    sd.counts[judgement]++;
     if (moverIsWhite !== userIsWhite) continue;
     accs.push(moveAccuracy(before, after, moverIsWhite));
     if (judgement === 'inaccuracy' || judgement === 'mistake' || judgement === 'blunder') counts[judgement]++;
@@ -132,16 +139,28 @@ export async function analyseGame(
         judgement,
         phase: phaseOf(fen, ply - 1),
         motifs: motifsFor(fen, before, positions[ply].fen, after.bestmove ? after : null, moverIsWhite),
+        explanation: explanationText(
+          explain({ fen, played: positions[ply].uci!, best: before.bestmove, bestPv: before.pv, replyPv: after.pv, before, after }),
+        ),
         card: newCard(id),
       });
     }
   }
-  const accuracy = accs.length ? accs.reduce((a, b) => a + b, 0) / accs.length : 100;
+  const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 100);
+  const accuracy = mean(accs);
+  const round1 = (x: number) => Math.round(x * 10) / 10;
+  const sides: { white: SideStats; black: SideStats } = {
+    white: { accuracy: round1(mean(side.white.accs)), counts: side.white.counts },
+    black: { accuracy: round1(mean(side.black.accs)), counts: side.black.counts },
+  };
   return {
     analysis: {
       depth,
-      accuracy: Math.round(accuracy * 10) / 10,
+      accuracy: round1(accuracy),
       counts,
+      sides,
+      scores: evals.map((e) => (e.mate !== undefined ? { mate: e.mate } : { cp: e.cp ?? 0 })),
+      pvs: evals.map((e) => e.pv.slice(0, 8)),
       evals: evals.map(clampCp),
       judgements,
       best: evals.map((e) => e.bestmove),

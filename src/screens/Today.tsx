@@ -1,4 +1,7 @@
-import { allMistakes, getSettings, kvGet, recentAttempts } from '../lib/db';
+import { useEffect, useState } from 'preact/hooks';
+import { allGames, allMistakes, getSettings, kvGet, recentAttempts, saveSettings } from '../lib/db';
+import { recentTips } from '../lib/tips';
+import { getRatings, headlineRating, importAllGames, syncRatings } from '../lib/sync';
 import { ENDGAMES } from '../data/endgames';
 import { dueLines, getRepertoire } from './Openings';
 import { go, loadProfile, streak, useAsync } from '../lib/store';
@@ -8,7 +11,7 @@ import { themeName } from '../lib/themes';
 export const dayIndex = (ts: number) => Math.floor((ts - new Date(ts).getTimezoneOffset() * 60000) / 86400000);
 
 async function loadToday() {
-  const [profile, attempts, settings, rep, due, mistakes, egDone] = await Promise.all([
+  const [profile, attempts, settings, rep, due, mistakes, egDone, games, ratings, lastSync] = await Promise.all([
     loadProfile(),
     recentAttempts(3000),
     getSettings(),
@@ -16,12 +19,19 @@ async function loadToday() {
     dueLines(),
     allMistakes(),
     kvGet<string[]>('endgamesDone', []),
+    allGames(),
+    getRatings(),
+    kvGet<number>('lastSync', 0),
   ]);
   const today = dayIndex(Date.now());
   const todays = attempts.filter((a) => dayIndex(a.at) === today);
   return {
     profile,
     settings,
+    tips: recentTips(games, mistakes),
+    rating: headlineRating(ratings),
+    lastSync,
+    gameCount: games.length,
     rep,
     due,
     streak: streak(attempts.map((a) => dayIndex(a.at))),
@@ -48,17 +58,70 @@ function PlanItem(p: { done: boolean; title: string; detail: string; onClick: ()
   );
 }
 
+function Onboarding({ onDone }: { onDone: () => void }) {
+  const [user, setUser] = useState('');
+  const [site, setSite] = useState<'chesscom' | 'lichess'>('chesscom');
+  const [busy, setBusy] = useState('');
+  async function save() {
+    if (!user.trim()) return;
+    const s = await getSettings();
+    await saveSettings(site === 'chesscom' ? { ...s, chesscomUser: user.trim() } : { ...s, lichessUser: user.trim() });
+    try {
+      setBusy('Reading your rating…');
+      await syncRatings();
+      await importAllGames(setBusy);
+    } catch (e) {
+      setBusy(`${(e as Error).message}. You can sync later from Review.`);
+    }
+    onDone();
+  }
+  return (
+    <div class="panel onboard">
+      <h3>Let’s set you up</h3>
+      <p class="small">Enter your username. The trainer reads your rating to set your level, and imports all your games to learn how you play.</p>
+      <div class="seg">
+        <button class={site === 'chesscom' ? 'on' : ''} onClick={() => setSite('chesscom')}>Chess.com</button>
+        <button class={site === 'lichess' ? 'on' : ''} onClick={() => setSite('lichess')}>Lichess</button>
+      </div>
+      <input placeholder="Username" value={user} autocapitalize="off" autocorrect="off" onInput={(e) => setUser((e.target as HTMLInputElement).value)} />
+      <button class="primary wide" disabled={!!busy} onClick={() => void save()}>
+        {busy || 'Start'}
+      </button>
+    </div>
+  );
+}
+
 export function Today() {
-  const [d] = useAsync(loadToday);
+  const [d, reload] = useAsync(loadToday);
+  const [syncMsg, setSyncMsg] = useState('');
   const standalone = typeof window !== 'undefined' && (matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone);
+
+  // Quietly refresh rating and new games a few times a day.
+  useEffect(() => {
+    if (!d || !navigator.onLine) return;
+    if (!d.settings.chesscomUser && !d.settings.lichessUser) return;
+    if (Date.now() - d.lastSync < 6 * 3600 * 1000) return;
+    void (async () => {
+      try {
+        await syncRatings();
+        const n = await importAllGames(() => setSyncMsg('Syncing your games…'));
+        setSyncMsg(n ? `${n} new game${n > 1 ? 's' : ''} imported. Review them in the Review tab.` : '');
+        reload();
+      } catch {
+        setSyncMsg('');
+      }
+    })();
+  }, [!!d]);
+
   if (!d) return <div class="screen pad">Loading…</div>;
   const { profile: p } = d;
   const goal = d.settings.dailyPuzzles;
+  const hasAccount = !!(d.settings.chesscomUser || d.settings.lichessUser);
   return (
     <div class="screen">
       <header class="bar">
-        <h1>Today</h1>
-        <span class="pill">🔥 {d.streak} day{d.streak === 1 ? '' : 's'}</span>
+        <h1>Home</h1>
+        <span class="pill">🔥 {d.streak}</span>
         <button class="icon" onClick={() => go('settings')} aria-label="Settings">
           ⚙︎
         </button>
@@ -68,6 +131,42 @@ export function Today() {
           <b>Install on your iPhone:</b> in Safari tap <b>Share</b> → <b>Add to Home Screen</b>. It then opens full-screen and
           works offline.
         </div>
+      )}
+      {!hasAccount && <Onboarding onDone={reload} />}
+      {d.rating && (
+        <div class="stats">
+          <div class="stat">
+            <b>{d.rating.value}</b>
+            <span>
+              {d.rating.site} {d.rating.kind}
+            </span>
+          </div>
+          <div class="stat">
+            <b>{p.puzzleRating}</b>
+            <span>puzzle rating</span>
+          </div>
+          <div class="stat">
+            <b>{p.avgAccuracy !== null ? `${Math.round(p.avgAccuracy)}%` : '—'}</b>
+            <span>game accuracy</span>
+          </div>
+        </div>
+      )}
+      {syncMsg && <p class="pad small muted">{syncMsg}</p>}
+      {hasAccount && (
+        <>
+          <h2>Coach tips from your recent games</h2>
+          {d.tips.slice(0, 3).map((t) => (
+            <div class="card tipcard">
+              <b>{t.title}</b>
+              <p class="small">{t.detail}</p>
+              {t.action && (
+                <button class="link" onClick={() => go(t.action!.route)}>
+                  {t.action.label} →
+                </button>
+              )}
+            </div>
+          ))}
+        </>
       )}
       <h2>Your training plan</h2>
       {d.rep.length === 0 ? (
@@ -99,20 +198,6 @@ export function Today() {
       <PlanItem done={d.endgameToday} title={`Endgame: ${d.nextEndgame.name}`} detail={d.nextEndgame.goal === 'win' ? 'Win it against Stockfish' : 'Hold the draw against Stockfish'} onClick={() => go(`play/endgame/${d.nextEndgame.id}`)} />
 
       <h2>How you play</h2>
-      <div class="stats">
-        <div class="stat">
-          <b>{p.puzzleRating}</b>
-          <span>tactics rating</span>
-        </div>
-        <div class="stat">
-          <b>{p.puzzleAttempts ? `${Math.round(p.puzzleSuccess * 100)}%` : '—'}</b>
-          <span>puzzles solved</span>
-        </div>
-        <div class="stat">
-          <b>{p.avgAccuracy !== null ? `${Math.round(p.avgAccuracy)}%` : '—'}</b>
-          <span>game accuracy</span>
-        </div>
-      </div>
       {p.weakThemes.length > 0 && (
         <div class="panel">
           <h3>Weak spots</h3>

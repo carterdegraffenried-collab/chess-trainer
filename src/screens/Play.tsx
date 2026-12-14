@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Chess } from 'chess.js';
 import { Board } from '../components/Board';
 import { ENDGAMES, type EndgameDrill } from '../data/endgames';
+import { headlineRating, getRatings } from '../lib/sync';
 import { addAttempt, getSettings, kvGet, kvSet, putGame, saveSettings } from '../lib/db';
 import { engine, LEVELS } from '../lib/engine';
 import { checkColor, isPromotion, opposite, playUci, toColor, toDests, type Color } from '../lib/chessutil';
@@ -19,7 +20,8 @@ export function Play({ route }: { route: string[] }) {
 
 function PlaySetup() {
   const [settings, refresh] = useAsync(getSettings);
-  const [done] = useAsync(() => kvGet<string[]>('endgamesDone', []));
+  const [ratings] = useAsync(getRatings);
+  const rating = ratings ? headlineRating(ratings) : null;
   if (!settings) return null;
   const setLevel = async (lvl: number) => {
     await saveSettings({ ...settings, engineLevel: lvl });
@@ -33,6 +35,7 @@ function PlaySetup() {
       </header>
       <div class="panel">
         <h3>Play Stockfish</h3>
+        {rating && <p class="small muted">Your {rating.site} {rating.kind} rating is {rating.value}. Level {settings.engineLevel} was picked to play a little above that.</p>}
         <label class="small muted">
           Strength: level {lv.level} ({lv.elo === 'max' ? 'full strength' : `roughly ${lv.elo}`})
         </label>
@@ -49,19 +52,6 @@ function PlaySetup() {
           <button onClick={() => go(`play/game/${Math.random() < 0.5 ? 'white' : 'black'}`)}>Random</button>
         </div>
       </div>
-      <h2>Endgame drills</h2>
-      <p class="muted small pad">Essential endgames you must know, against the engine at full strength.</p>
-      {ENDGAMES.map((e) => (
-        <div class="card row-between" onClick={() => go(`play/endgame/${e.id}`)}>
-          <div>
-            <b>{e.name}</b>
-            <div class="muted small">
-              {e.goal === 'win' ? 'Win it' : 'Hold the draw'} · {e.level}
-            </div>
-          </div>
-          <span>{done?.includes(e.id) ? '✅' : '›'}</span>
-        </div>
-      ))}
     </div>
   );
 }
@@ -184,7 +174,7 @@ function Game({ color, drill }: { color: Color; drill?: EndgameDrill }) {
   return (
     <div class="screen">
       <header class="bar">
-        <button class="back" onClick={() => go('play')}>‹</button>
+        <button class="back" onClick={() => go(drill ? 'learn' : 'play')}>‹</button>
         <h1>{drill ? drill.name : `vs Stockfish L${settings?.engineLevel ?? ''}`}</h1>
       </header>
       <Board

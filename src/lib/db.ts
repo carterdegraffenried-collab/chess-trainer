@@ -17,10 +17,22 @@ export interface Attempt {
 
 export type Judgement = 'best' | 'good' | 'inaccuracy' | 'mistake' | 'blunder';
 
+export interface SideStats {
+  accuracy: number;
+  counts: Record<Judgement, number>;
+}
+
 export interface GameAnalysis {
   depth: number;
+  /** Your accuracy (kept for older code paths). */
   accuracy: number;
   counts: { inaccuracy: number; mistake: number; blunder: number };
+  /** Accuracy and move-quality counts for both players. */
+  sides?: { white: SideStats; black: SideStats };
+  /** Engine score of each position (White's view), keeping mate info. */
+  scores?: { cp?: number; mate?: number }[];
+  /** Engine principal variation (UCI, up to 8 plies) for each position. */
+  pvs?: string[][];
   /** Eval after each ply, centipawns from White's view, clamped to ±1000. */
   evals: number[];
   judgements: (Judgement | null)[];
@@ -41,6 +53,7 @@ export interface Game {
   opening?: string;
   timeControl?: string;
   userRating?: number;
+  opponentRating?: number;
   analysis?: GameAnalysis;
 }
 
@@ -58,6 +71,8 @@ export interface Mistake {
   judgement: Judgement;
   phase: 'opening' | 'middlegame' | 'endgame';
   motifs: string[];
+  /** Plain-language explanation of what went wrong and why the best move works. */
+  explanation?: string;
   card: Card;
 }
 

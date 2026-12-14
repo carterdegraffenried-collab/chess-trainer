@@ -1,12 +1,14 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { Chess } from 'chess.js';
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import { Board } from '../components/Board';
-import { allGames, deleteMistakesForGame, getGame, getSettings, putGame, putMistake, type Game } from '../lib/db';
-import { fetchChesscom, fetchLichess } from '../lib/importers';
+import { allGames, deleteMistakesForGame, getGame, getSettings, kvGet, putGame, putMistake, type Game, type Judgement } from '../lib/db';
 import { analyseGame, positionsFromPgn } from '../lib/gameAnalysis';
-import { engine } from '../lib/engine';
-import { checkColor } from '../lib/chessutil';
+import { engine, type Score } from '../lib/engine';
+import { checkColor, playUci, pvToSan } from '../lib/chessutil';
+import { winningChances, formatScore } from '../lib/analysis';
+import { explain } from '../lib/explain';
+import { importAllGames, syncRatings } from '../lib/sync';
 import { go, useAsync } from '../lib/store';
 
 const DEPTH = 12;
@@ -18,6 +20,23 @@ export async function analyseAndSave(g: Game, onProgress?: (d: number, t: number
   await putGame({ ...g, analysis });
 }
 
+/** Analyses your most recent un-analysed games, newest first. */
+export async function analyseRecent(n: number, onProgress: (msg: string) => void) {
+  const todo = (await allGames()).filter((g) => !g.analysis).slice(0, n);
+  for (let i = 0; i < todo.length; i++) {
+    await analyseAndSave(todo[i], (d, t) => onProgress(`Reviewing game ${i + 1} of ${todo.length}… ${Math.round((d / t) * 100)}%`));
+  }
+  return todo.length;
+}
+
+export const JUDGE: Record<Judgement, { icon: string; label: string }> = {
+  best: { icon: '★', label: 'Best' },
+  good: { icon: '✓', label: 'Good' },
+  inaccuracy: { icon: '?!', label: 'Inaccuracy' },
+  mistake: { icon: '?', label: 'Mistake' },
+  blunder: { icon: '??', label: 'Blunder' },
+};
+
 export function Games({ route }: { route: string[] }) {
   if (route[1]) return <GameReview id={route[1]} />;
   return <GameList />;
@@ -26,205 +45,333 @@ export function Games({ route }: { route: string[] }) {
 function GameList() {
   const [games, refresh] = useAsync(allGames);
   const [settings] = useAsync(getSettings);
+  const [lastSync] = useAsync(() => kvGet<number>('lastSync', 0));
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [shown, setShown] = useState(40);
 
-  async function importGames() {
+  async function sync() {
     if (!settings) return;
     setError('');
     if (!settings.chesscomUser && !settings.lichessUser) {
-      setError('Add your Chess.com or Lichess username in Settings first.');
+      setError('Add your Chess.com or Lichess username first.');
       return;
     }
-    const existing = new Set((await allGames()).map((g) => g.id));
-    let added = 0;
     try {
-      if (settings.chesscomUser) {
-        setBusy('Downloading Chess.com games…');
-        for (const g of await fetchChesscom(settings.chesscomUser)) if (!existing.has(g.id)) (await putGame(g), added++);
-      }
-      if (settings.lichessUser) {
-        setBusy('Downloading Lichess games…');
-        for (const g of await fetchLichess(settings.lichessUser)) if (!existing.has(g.id)) (await putGame(g), added++);
-      }
-      setBusy(`Imported ${added} new game${added === 1 ? '' : 's'}.`);
+      setBusy('Checking your rating…');
+      await syncRatings();
+      const added = await importAllGames(setBusy);
+      refresh();
+      setBusy(`Imported ${added} new game${added === 1 ? '' : 's'}. Reviewing your latest games…`);
+      const n = await analyseRecent(10, setBusy);
+      setBusy(n ? `Done. ${added} new games, ${n} reviewed. Tap any game to see its review.` : `Done. ${added} new games.`);
     } catch (e) {
-      setError(`${(e as Error).message}. You need a connection to import games.`);
+      setError(`${(e as Error).message}. Importing needs an internet connection.`);
       setBusy('');
     }
     refresh();
   }
 
-  async function analyseNew() {
-    const todo = (await allGames()).filter((g) => !g.analysis).slice(0, 10);
-    for (let i = 0; i < todo.length; i++) {
-      await analyseAndSave(todo[i], (d, t) => setBusy(`Analysing game ${i + 1} of ${todo.length}… ${Math.round((d / t) * 100)}%`));
-    }
-    setBusy(todo.length ? `Analysed ${todo.length} game${todo.length > 1 ? 's' : ''}. Your mistakes are ready to drill.` : 'All games are analysed.');
+  async function reviewMore() {
+    const n = await analyseRecent(10, setBusy);
+    setBusy(n ? `Reviewed ${n} more games.` : 'All games are reviewed.');
     refresh();
   }
 
+  const running = !!busy && !busy.startsWith('Done') && !busy.startsWith('Reviewed') && !busy.startsWith('All');
   const unanalysed = games?.filter((g) => !g.analysis).length ?? 0;
+  const noAccount = settings && !settings.chesscomUser && !settings.lichessUser;
   return (
     <div class="screen">
       <header class="bar">
-        <h1>My games</h1>
+        <h1>Review</h1>
+        {games && <span class="pill">{games.length} games</span>}
       </header>
-      <div class="panel">
-        <p class="small muted">
-          Import your recent games, then let Stockfish review them on your phone. Every mistake you make becomes a training
-          position, and your profile updates.
-        </p>
-        <div class="row">
-          <button class="primary" onClick={() => void importGames()} disabled={!!busy && !busy.startsWith('Imported') && !busy.startsWith('Analysed') && !busy.startsWith('All')}>
-            Import games
-          </button>
-          <button onClick={() => void analyseNew()} disabled={!unanalysed}>
-            Analyse {unanalysed ? `${Math.min(10, unanalysed)} new` : 'new'}
-          </button>
-          <button onClick={() => go('mistakes')}>Drill mistakes</button>
+      {noAccount ? (
+        <div class="panel">
+          <h3>Connect your account</h3>
+          <p class="small muted">Enter your username to import every game you’ve played. Only public game data is read.</p>
+          <button class="primary" onClick={() => go('settings')}>Add username</button>
         </div>
-        {busy && <p class="small">{busy}</p>}
-        {error && <p class="bad small">{error}</p>}
-      </div>
-      {games?.length === 0 && <p class="pad muted">No games yet. Import some, or play the engine.</p>}
-      {games?.map((g) => (
-        <div class="card row-between" onClick={() => go(`games/${encodeURIComponent(g.id)}`)}>
-          <div>
-            <b>
-              {g.white} vs {g.black}
-            </b>
-            <div class="muted small">
-              {new Date(g.date).toLocaleDateString()} · {g.timeControl ?? ''} {g.opening ? `· ${g.opening}` : ''}
+      ) : (
+        <div class="panel">
+          <div class="row-between">
+            <div>
+              <b>{settings?.chesscomUser || settings?.lichessUser}</b>
+              <div class="muted small">{lastSync ? `Last synced ${new Date(lastSync).toLocaleString()}` : 'Not synced yet'}</div>
             </div>
+            <button class="primary" disabled={running} onClick={() => void sync()}>
+              {running ? 'Working…' : 'Sync games'}
+            </button>
           </div>
-          <div class="right">
-            <span class={`result ${g.result}`}>{g.result === 'win' ? 'W' : g.result === 'loss' ? 'L' : 'D'}</span>
-            <div class="small muted">{g.analysis ? `${Math.round(g.analysis.accuracy)}%` : '—'}</div>
-          </div>
+          {busy && <p class="small">{busy}</p>}
+          {error && <p class="bad small">{error}</p>}
+          {unanalysed > 0 && !running && (
+            <button class="link" onClick={() => void reviewMore()}>
+              Review 10 more games ({unanalysed} not reviewed yet)
+            </button>
+          )}
         </div>
-      ))}
+      )}
+      <div class="list">
+        {games?.length === 0 && <p class="pad muted">No games yet.</p>}
+        {games?.slice(0, shown).map((g) => {
+          const opp = g.userColor === 'white' ? g.black : g.white;
+          return (
+            <div class="game-row" onClick={() => go(`games/${encodeURIComponent(g.id)}`)}>
+              <span class={`result ${g.result}`}>{g.result === 'win' ? 'W' : g.result === 'loss' ? 'L' : '½'}</span>
+              <div class="grow">
+                <div>
+                  <span class={`dot ${g.userColor === 'white' ? 'black' : 'white'}`} /> <b>{opp}</b>
+                  {g.opponentRating ? <span class="muted"> ({g.opponentRating})</span> : null}
+                </div>
+                <div class="muted small ellipsis">
+                  {new Date(g.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                  {g.opening ? ` · ${g.opening}` : ''}
+                </div>
+              </div>
+              <div class="right small">{g.analysis ? <b>{Math.round(g.analysis.accuracy)}%</b> : <span class="muted">—</span>}</div>
+            </div>
+          );
+        })}
+        {games && games.length > shown && (
+          <button class="link pad" onClick={() => setShown(shown + 100)}>
+            Show more ({games.length - shown})
+          </button>
+        )}
+      </div>
     </div>
   );
 }
 
-const JUDGE_ICON: Record<string, string> = { inaccuracy: '?!', mistake: '?', blunder: '??' };
+const pct = (s: Score) => 50 + 50 * winningChances(s);
 
-function EvalGraph({ evals, ply, onPick }: { evals: number[]; ply: number; onPick: (p: number) => void }) {
-  const w = 300;
-  const h = 60;
-  const x = (i: number) => (i / Math.max(1, evals.length - 1)) * w;
-  const y = (cp: number) => h / 2 - (Math.max(-600, Math.min(600, cp)) / 600) * (h / 2);
-  const path = evals.map((e, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(e).toFixed(1)}`).join(' ');
+function PlayerBar({ name, rating, color, accuracy }: { name: string; rating?: number; color: 'white' | 'black'; accuracy?: number }) {
   return (
-    <svg
-      class="graph"
-      viewBox={`0 0 ${w} ${h}`}
-      preserveAspectRatio="none"
-      onClick={(e) => {
-        const r = (e.currentTarget as SVGElement).getBoundingClientRect();
-        onPick(Math.round(((e.clientX - r.left) / r.width) * (evals.length - 1)));
-      }}
-    >
-      <path d={`${path} L${w},${h / 2} L0,${h / 2} Z`} class="graph-fill" />
-      <line x1="0" x2={w} y1={h / 2} y2={h / 2} class="graph-mid" />
-      <path d={path} class="graph-line" />
-      <line x1={x(ply)} x2={x(ply)} y1="0" y2={h} class="graph-cursor" />
-    </svg>
+    <div class="player-bar">
+      <span class={`dot ${color}`} />
+      <b>{name}</b>
+      {rating ? <span class="muted">({rating})</span> : null}
+      <span class="grow" />
+      {accuracy !== undefined && <span class="acc">{Math.round(accuracy)}%</span>}
+    </div>
   );
+}
+
+function Summary({ game }: { game: Game }) {
+  const s = game.analysis?.sides;
+  if (!s) return null;
+  const rows: Judgement[] = ['best', 'good', 'inaccuracy', 'mistake', 'blunder'];
+  return (
+    <div class="panel summary">
+      <div class="summary-grid">
+        <span />
+        <b class="center">{game.white}</b>
+        <b class="center">{game.black}</b>
+        <span class="muted">Accuracy</span>
+        <b class="center big">{Math.round(s.white.accuracy)}</b>
+        <b class="center big">{Math.round(s.black.accuracy)}</b>
+        {rows.map((r) => (
+          <>
+            <span class="j-label">
+              <span class={`badge ${r}`}>{JUDGE[r].icon}</span> {JUDGE[r].label}
+            </span>
+            <span class="center">{s.white.counts[r]}</span>
+            <span class="center">{s.black.counts[r]}</span>
+          </>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface LineView {
+  fen: string;
+  ucis: string[];
+  idx: number;
 }
 
 function GameReview({ id }: { id: string }) {
   const [game, refresh] = useAsync(() => getGame(id), [id]);
   const [settings] = useAsync(getSettings);
   const [ply, setPly] = useState(0);
-  const [progress, setProgress] = useState<string>('');
+  const [progress, setProgress] = useState('');
+  const [line, setLine] = useState<LineView | null>(null);
+
+  useEffect(() => setLine(null), [ply]);
+
   if (!game) return <div class="screen pad">Loading…</div>;
   const positions = positionsFromPgn(game.pgn);
-  const pos = positions[Math.min(ply, positions.length - 1)];
+  const last = positions.length - 1;
   const a = game.analysis;
-  const c = new Chess(pos.fen);
-  const shapes: DrawShape[] = [];
-  const best = a?.best[ply];
-  if (best && ply < positions.length - 1) {
-    shapes.push({ orig: best.slice(0, 2) as DrawShape['orig'], dest: best.slice(2, 4) as DrawShape['orig'], brush: 'blue' });
+  const userColor = game.userColor;
+  const oppColor = userColor === 'white' ? 'black' : 'white';
+  const name = (c: 'white' | 'black') => (c === 'white' ? game.white : game.black);
+  const rating = (c: 'white' | 'black') => (c === userColor ? game.userRating : game.opponentRating);
+
+  // What's on the board: the game position, or a best-line being explored.
+  let fen = positions[ply].fen;
+  let lastMove: [string, string] | null = positions[ply].uci ? [positions[ply].uci!.slice(0, 2), positions[ply].uci!.slice(2, 4)] : null;
+  if (line) {
+    const c = new Chess(line.fen);
+    lastMove = null;
+    for (const u of line.ucis.slice(0, line.idx)) {
+      const m = playUci(c, u);
+      if (m) lastMove = [m.from, m.to];
+    }
+    fen = c.fen();
   }
-  const prevUci = pos.uci;
-  const last: [string, string] | null = prevUci ? [prevUci.slice(0, 2), prevUci.slice(2, 4)] : null;
-  const userKeyMoments = a
-    ? a.judgements
-        .map((j, i) => ({ j, i }))
-        .filter(({ j, i }) => (j === 'mistake' || j === 'blunder') && positions[i - 1]?.fen.split(' ')[1] === game.userColor[0])
-    : [];
+  const board = new Chess(fen);
+
+  const j = a?.judgements[ply] ?? null;
+  const bad = j === 'inaccuracy' || j === 'mistake' || j === 'blunder';
+  const shapes: DrawShape[] = [];
+  if (!line && a && ply > 0 && bad && a.best[ply - 1]) {
+    const b = a.best[ply - 1];
+    shapes.push({ orig: b.slice(0, 2) as DrawShape['orig'], dest: b.slice(2, 4) as DrawShape['orig'], brush: 'green' });
+  }
+  const score: Score | undefined = a?.scores?.[ply] ?? (a ? { cp: a.evals[ply] } : undefined);
 
   async function analyse() {
     if (!game) return;
     setProgress('Starting engine…');
-    await analyseAndSave(game, (d, t) => setProgress(`Analysing… ${Math.round((d / t) * 100)}%`));
+    await analyseAndSave(game, (d, t) => setProgress(`Reviewing… ${Math.round((d / t) * 100)}%`));
     setProgress('');
     refresh();
   }
 
+  function coach() {
+    if (!a) return null;
+    if (ply === 0) return <p>Step through the game with ▶, or tap a move. Coloured moves are where the game turned.</p>;
+    const san = positions[ply].san;
+    const mover = positions[ply - 1].fen.split(' ')[1] === 'w' ? 'white' : 'black';
+    const who = mover === userColor ? 'You' : name(mover);
+    if (!j) return null;
+    if (!bad) {
+      return (
+        <p>
+          <span class={`badge ${j}`}>{JUDGE[j].icon}</span> <b>{san}</b> is {j === 'best' ? 'the best move' : 'a good move'}.
+          {score && <span class="muted"> Eval {formatScore(score)}.</span>}
+        </p>
+      );
+    }
+    const before = a.scores?.[ply - 1];
+    const after = a.scores?.[ply];
+    const bestUci = a.best[ply - 1];
+    const bestSan = bestUci ? pvToSan(positions[ply - 1].fen, [bestUci])[0] : '';
+    const ex =
+      before && after && a.pvs
+        ? explain({ fen: positions[ply - 1].fen, played: positions[ply].uci!, best: bestUci, bestPv: a.pvs[ply - 1], replyPv: a.pvs[ply], before, after })
+        : null;
+    return (
+      <>
+        <p>
+          <span class={`badge ${j}`}>{JUDGE[j].icon}</span> <b>{san}</b> is {j === 'inaccuracy' ? 'an' : 'a'} {j}
+          {who === 'You' ? '' : ` by ${who}`}. Best was <b class="good-text">{bestSan}</b>.
+        </p>
+        {ex ? (
+          <>
+            {ex.yours.map((t) => (
+              <p class="why">❌ {t}</p>
+            ))}
+            {ex.better.map((t) => (
+              <p class="why">✅ {t}</p>
+            ))}
+          </>
+        ) : (
+          <p class="muted small">Re-run the review to get a full explanation for this move.</p>
+        )}
+        {a.pvs?.[ply - 1]?.length ? (
+          <button onClick={() => setLine({ fen: positions[ply - 1].fen, ucis: a.pvs![ply - 1], idx: 1 })}>▶ Show best line</button>
+        ) : null}
+      </>
+    );
+  }
+
+  const rows: number[] = [];
+  for (let i = 1; i <= last; i += 2) rows.push(i);
+
   return (
-    <div class="screen">
+    <div class="screen review">
       <header class="bar">
         <button class="back" onClick={() => go('games')}>‹</button>
-        <h1>
-          {game.white} vs {game.black}
-        </h1>
+        <h1>Game review</h1>
+        <span class={`result ${game.result}`}>{game.result === 'win' ? 'Won' : game.result === 'loss' ? 'Lost' : 'Draw'}</span>
       </header>
-      <Board fen={pos.fen} orientation={game.userColor} lastMove={last} check={checkColor(c)} shapes={shapes} coordinates={settings?.coordinates ?? true} />
-      {a && <EvalGraph evals={a.evals} ply={ply} onPick={setPly} />}
-      <div class="panel">
-        <div class="row">
-          <button onClick={() => setPly(0)}>⏮</button>
-          <button onClick={() => setPly(Math.max(0, ply - 1))}>◀</button>
-          <button class="primary" onClick={() => setPly(Math.min(positions.length - 1, ply + 1))}>▶</button>
-          <button onClick={() => setPly(positions.length - 1)}>⏭</button>
-        </div>
-        <p class="mono small moves">
-          {positions.slice(1).map((p, i) => {
-            const j = a?.judgements[i + 1];
-            return (
-              <span class={`${i + 1 === ply ? 'cur' : ''} ${j ?? ''}`} onClick={() => setPly(i + 1)}>
-                {i % 2 === 0 ? `${i / 2 + 1}. ` : ''}
-                {p.san}
-                {j && JUDGE_ICON[j] ? JUDGE_ICON[j] : ''}{' '}
-              </span>
-            );
-          })}
-        </p>
+      <PlayerBar name={name(oppColor)} rating={rating(oppColor)} color={oppColor} accuracy={a?.sides?.[oppColor].accuracy} />
+      <Board
+        fen={fen}
+        orientation={userColor}
+        lastMove={lastMove}
+        check={checkColor(board)}
+        shapes={shapes}
+        coordinates={settings?.coordinates ?? true}
+        evalPct={score && !line ? pct(score) : a ? 50 : null}
+      />
+      <PlayerBar name={name(userColor)} rating={rating(userColor)} color={userColor} accuracy={a?.sides?.[userColor].accuracy} />
+
+      <div class="panel coach">
         {!a && (
-          <button class="primary" onClick={() => void analyse()} disabled={!!progress}>
-            {progress || 'Analyse with Stockfish'}
-          </button>
-        )}
-        {a && (
           <>
-            <p>
-              Your accuracy: <b>{Math.round(a.accuracy)}%</b> · {a.counts.inaccuracy} inaccuracies · {a.counts.mistake} mistakes ·{' '}
-              {a.counts.blunder} blunders
-            </p>
-            {userKeyMoments.length > 0 && (
-              <div class="chips">
-                {userKeyMoments.map(({ j, i }) => (
-                  <button class="chip" onClick={() => setPly(i)}>
-                    Move {Math.ceil(i / 2)} {JUDGE_ICON[j!]}
-                  </button>
-                ))}
-              </div>
-            )}
-            <p class="muted small">Blue arrow = engine’s best move in this position.</p>
+            <p>Let Stockfish review this game: it rates every move and explains your mistakes.</p>
+            <button class="primary" onClick={() => void analyse()} disabled={!!progress}>
+              {progress || 'Start review'}
+            </button>
           </>
         )}
-        {game.url && (
-          <p class="small">
-            <a href={game.url} target="_blank" rel="noreferrer">
-              Open original game
-            </a>
-          </p>
+        {line ? (
+          <>
+            <p>
+              Best line: <span class="mono">{pvToSan(line.fen, line.ucis, 8).map((m, i) => (i < line.idx ? <b>{m} </b> : <span class="muted">{m} </span>))}</span>
+            </p>
+            <div class="row">
+              <button onClick={() => setLine({ ...line, idx: Math.max(0, line.idx - 1) })}>◀</button>
+              <button class="primary" onClick={() => setLine({ ...line, idx: Math.min(line.ucis.length, line.idx + 1) })}>▶</button>
+              <button onClick={() => setLine(null)}>Back to game</button>
+            </div>
+          </>
+        ) : (
+          coach()
         )}
       </div>
+
+      <div class="nav-row">
+        <button onClick={() => setPly(0)}>⏮</button>
+        <button onClick={() => setPly(Math.max(0, ply - 1))}>◀</button>
+        <button class="primary" onClick={() => setPly(Math.min(last, ply + 1))}>▶</button>
+        <button onClick={() => setPly(last)}>⏭</button>
+      </div>
+
+      {a && <Summary game={game} />}
+
+      <div class="panel move-table">
+        {rows.map((i) => {
+          const cell = (k: number) => {
+            if (k > last) return <span />;
+            const jj = a?.judgements[k];
+            return (
+              <span class={`mv ${k === ply ? 'cur' : ''} ${jj ?? ''}`} onClick={() => setPly(k)}>
+                {positions[k].san}
+                {jj && jj !== 'best' && jj !== 'good' ? <span class={`badge small ${jj}`}>{JUDGE[jj].icon}</span> : null}
+              </span>
+            );
+          };
+          return (
+            <div class="mt-row">
+              <span class="muted">{(i + 1) / 2}.</span>
+              {cell(i)}
+              {cell(i + 1)}
+            </div>
+          );
+        })}
+      </div>
+      {game.url && (
+        <p class="pad small">
+          <a href={game.url} target="_blank" rel="noreferrer">
+            Open original game
+          </a>
+        </p>
+      )}
     </div>
   );
 }

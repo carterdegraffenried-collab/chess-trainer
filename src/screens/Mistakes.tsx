@@ -150,6 +150,7 @@ export function Mistakes() {
         )}
         {status === 'checking' && <p>Checking your move with the engine…</p>}
         {msg && <p class={status === 'right' ? 'good' : 'bad'}>{msg}</p>}
+        {done && cur?.explanation && <p class="why">{cur.explanation}</p>}
         <div class="row">
           {status === 'playing' && <button onClick={showBest}>Show best move</button>}
           {done && (
