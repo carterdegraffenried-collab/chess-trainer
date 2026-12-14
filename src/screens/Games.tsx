@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Chess } from 'chess.js';
 import type { DrawShape } from '@lichess-org/chessground/draw';
 import { Board } from '../components/Board';
-import { allGames, deleteMistakesForGame, getGame, getSettings, kvGet, putGame, putMistake, type Game, type Judgement } from '../lib/db';
+import { allGames, deleteMistakesForGame, getGame, getSettings, kvGet, putGame, putMistake, saveSettings, type Game, type Judgement } from '../lib/db';
 import { analyseGame, positionsFromPgn } from '../lib/gameAnalysis';
 import { engine, type Score } from '../lib/engine';
 import { checkColor, playUci, pvToSan } from '../lib/chessutil';
@@ -20,13 +20,34 @@ export async function analyseAndSave(g: Game, onProgress?: (d: number, t: number
   await putGame({ ...g, analysis });
 }
 
-/** Analyses your most recent un-analysed games, newest first. */
-export async function analyseRecent(n: number, onProgress: (msg: string) => void) {
-  const todo = (await allGames()).filter((g) => !g.analysis).slice(0, n);
-  for (let i = 0; i < todo.length; i++) {
-    await analyseAndSave(todo[i], (d, t) => onProgress(`Reviewing game ${i + 1} of ${todo.length}… ${Math.round((d / t) * 100)}%`));
+export const REVIEW_COUNTS = [10, 25, 50, 100];
+
+/**
+ * Makes sure your `n` most recent games are reviewed (newest first). Each game
+ * is saved as soon as it's done, so stopping and starting again picks up where
+ * it left off. Keeps the screen awake while it runs where the phone allows it.
+ */
+export async function analyseRecent(n: number, onProgress: (msg: string) => void, shouldStop: () => boolean = () => false) {
+  const todo = (await allGames()).slice(0, n).filter((g) => !g.analysis);
+  let lock: { release: () => Promise<void> } | null = null;
+  try {
+    lock = (await (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock?.request('screen')) ?? null;
+  } catch {
+    lock = null;
   }
-  return todo.length;
+  let done = 0;
+  try {
+    for (let i = 0; i < todo.length; i++) {
+      if (shouldStop()) break;
+      await analyseAndSave(todo[i], (d, t) =>
+        onProgress(`Reviewing game ${i + 1} of ${todo.length}… ${Math.round((d / t) * 100)}%  (keep the app open)`),
+      );
+      done++;
+    }
+  } finally {
+    await lock?.release().catch(() => undefined);
+  }
+  return done;
 }
 
 export const JUDGE: Record<Judgement, { icon: string; label: string }> = {
@@ -49,6 +70,9 @@ function GameList() {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [shown, setShown] = useState(40);
+  const [count, setCount] = useState<number | null>(null);
+  const stop = useRef(false);
+  const reviewCount = count ?? settings?.reviewCount ?? 10;
 
   async function sync() {
     if (!settings) return;
@@ -63,7 +87,8 @@ function GameList() {
       const added = await importAllGames(setBusy);
       refresh();
       setBusy(`Imported ${added} new game${added === 1 ? '' : 's'}. Reviewing your latest games…`);
-      const n = await analyseRecent(10, setBusy);
+      stop.current = false;
+      const n = await analyseRecent(reviewCount, setBusy, () => stop.current);
       setBusy(n ? `Done. ${added} new games, ${n} reviewed. Tap any game to see its review.` : `Done. ${added} new games.`);
     } catch (e) {
       setError(`${(e as Error).message}. Importing needs an internet connection.`);
@@ -72,14 +97,23 @@ function GameList() {
     refresh();
   }
 
-  async function reviewMore() {
-    const n = await analyseRecent(10, setBusy);
-    setBusy(n ? `Reviewed ${n} more games.` : 'All games are reviewed.');
+  async function chooseCount(n: number) {
+    setCount(n);
+    if (settings) await saveSettings({ ...settings, reviewCount: n });
+  }
+
+  async function reviewRecent() {
+    stop.current = false;
+    setBusy('Starting engine…');
+    const n = await analyseRecent(reviewCount, (m) => {
+      setBusy(m);
+    }, () => stop.current);
+    setBusy(stop.current ? `Paused after ${n} game${n === 1 ? '' : 's'}. Tap Review again to continue.` : n ? `Reviewed ${n} games.` : `Your last ${reviewCount} games are all reviewed.`);
     refresh();
   }
 
-  const running = !!busy && !busy.startsWith('Done') && !busy.startsWith('Reviewed') && !busy.startsWith('All');
-  const unanalysed = games?.filter((g) => !g.analysis).length ?? 0;
+  const running = !!busy && /…/.test(busy);
+  const pendingRecent = games?.slice(0, reviewCount).filter((g) => !g.analysis).length ?? 0;
   const noAccount = settings && !settings.chesscomUser && !settings.lichessUser;
   return (
     <div class="screen">
@@ -106,11 +140,28 @@ function GameList() {
           </div>
           {busy && <p class="small">{busy}</p>}
           {error && <p class="bad small">{error}</p>}
-          {unanalysed > 0 && !running && (
-            <button class="link" onClick={() => void reviewMore()}>
-              Review 10 more games ({unanalysed} not reviewed yet)
-            </button>
-          )}
+          <div class="review-count">
+            <span class="small muted">Review my most recent</span>
+            <div class="seg four">
+              {REVIEW_COUNTS.map((n) => (
+                <button class={reviewCount === n ? 'on' : ''} disabled={running} onClick={() => void chooseCount(n)}>
+                  {n}
+                </button>
+              ))}
+            </div>
+            {running ? (
+              <button class="wide" onClick={() => (stop.current = true)}>
+                Stop after this game
+              </button>
+            ) : (
+              <button class="primary wide" disabled={!pendingRecent} onClick={() => void reviewRecent()}>
+                {pendingRecent ? `Review ${pendingRecent} game${pendingRecent === 1 ? '' : 's'}` : `Last ${reviewCount} games all reviewed ✓`}
+              </button>
+            )}
+            {pendingRecent >= 25 && !running && (
+              <p class="small muted">Takes roughly {Math.max(1, Math.round(pendingRecent * 0.4))} min on a phone. Keep the app open; you can stop and resume any time.</p>
+            )}
+          </div>
         </div>
       )}
       <div class="list">
